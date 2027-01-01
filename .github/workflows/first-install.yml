@@ -223,7 +223,9 @@ jobs:
       # current defconfig has CONFIG_XNU_OWNER_DATA_MOUNT=y. For this first
       # install enable it with the 192 GiB seed so payload.img gets the owner
       # trust cache; leave the optional GPU addon for the Updater to install
-      # after the system boots.
+      # after the system boots. Also skip the Bluetooth userspace addon here:
+      # stage-bluetooth-firmware.py does not match the pinned core's
+      # BluetoothFirmware.h header. Bluetooth can be added by a later OTA.
       - name: Configure DTB and empty boot ramdisk
         working-directory: device
         run: |
@@ -247,6 +249,8 @@ jobs:
           assert count == 1, 'payload.runtime is no longer disabled'
           section, count = re.subn(r'(?m)^# gpu_addon = false[ \t]*$', 'gpu_addon = false', section, count=1)
           assert count == 1, 'payload.runtime gpu_addon line changed'
+          section, count = re.subn(r'(?m)^bluetooth_tool = .*$', '# bluetooth_tool disabled for the initial payload', section, count=1)
+          assert count == 1, 'payload.runtime bluetooth_tool line changed'
           s = s[:i] + section + s[j:]
           p.write_text(s, encoding='utf-8')
           q = Path('../UniXNU/scripts/unixnu/cli.py')
@@ -257,7 +261,7 @@ jobs:
           q.write_text(c.replace(old, new, 1), encoding='utf-8')
           print('boot DTB:', dtb)
           print('pack ramdisk: empty (payload travels in vendor_boot)')
-          print('payload.runtime: enabled=true, gpu_addon=false (owner trust cache only)')
+          print('payload.runtime: enabled=true, gpu_addon=false, bluetooth_tool disabled (owner trust cache only)')
           PY
 
       - name: package
