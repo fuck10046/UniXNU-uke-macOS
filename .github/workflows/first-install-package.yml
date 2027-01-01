@@ -122,6 +122,29 @@ jobs:
           path: uefi-uke/Binaries/uke
           key: uke-uefi-binaries-v1-cn
 
+      # uefi-uke's Resources/DTBs/uke.dtb is a concatenated multi-DTB blob
+      # (the first FDT's totalsize is 475,426 bytes inside a 1.9 MB file).
+      # unixnu bootimg's patch_dtb and its round-trip check require one FDT
+      # whose totalsize equals the file length. Slice the first FDT here; the
+      # core's patch_dtb adds the board's [[bootimg.dtb_node]] entries
+      # (splash_region and chosen linux,initrd range) afterwards.
+      - name: Prepare single-FDT boot device tree
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import struct
+          from pathlib import Path
+          src = Path('uefi-uke/Resources/DTBs/uke.dtb')
+          data = src.read_bytes()
+          assert data[:4] == b'\xd0\x0d\xfe\xed', 'stock DTB magic'
+          total = struct.unpack_from('>I', data, 4)[0]
+          assert 0 < total <= len(data), (total, len(data))
+          out = Path('device/build/uke/uke.dtb')
+          out.parent.mkdir(parents=True, exist_ok=True)
+          out.write_bytes(data[:total])
+          print('single FDT:', total, 'bytes from', len(data))
+          PY
+
       # The archive recipes look in the core checkout's .cache/firmware for
       # the A732 GPU firmware, while our firmware cache lives under device/.
       - name: Expose A732 GPU firmware to core checkout path
@@ -258,7 +281,7 @@ jobs:
           from pathlib import Path
           p = Path('board.toml')
           s = p.read_text(encoding='utf-8')
-          dtb = str(Path('../uefi-uke/Resources/DTBs/uke.dtb').resolve())
+          dtb = str(Path('build/uke/uke.dtb').resolve())
           boot = re.search(r'(?m)^\[bootimg\.image\]\s*$', s)
           assert boot, 'missing [bootimg.image] table'
           s = s[:boot.start()] + f'[bootimg]\ndtb = "{dtb}"\n\n' + s[boot.start():]
@@ -315,7 +338,7 @@ jobs:
         working-directory: device
         env:
           MAKEFLAGS: -k
-          UNIXNU_DTB: ${{ github.workspace }}/uefi-uke/Resources/DTBs/uke.dtb
+          UNIXNU_DTB: ${{ github.workspace }}/device/build/uke/uke.dtb
           OS_PROFILE: ${{ inputs.os }}
         run: |
           set -euo pipefail
@@ -356,7 +379,7 @@ jobs:
         working-directory: device
         env:
           UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
-          UNIXNU_DTB: ${{ github.workspace }}/uefi-uke/Resources/DTBs/uke.dtb
+          UNIXNU_DTB: ${{ github.workspace }}/device/build/uke/uke.dtb
           GITHUB_TOKEN: ${{ github.token }}
           OS_PROFILE: ${{ inputs.os }}
         run: |
