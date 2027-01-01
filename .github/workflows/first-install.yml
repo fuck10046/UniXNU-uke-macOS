@@ -419,7 +419,14 @@ jobs:
           UNIXNU_DTB: ${{ github.workspace }}/uefi-uke/Resources/DTBs/uke.dtb
           GITHUB_TOKEN: ${{ github.token }}
           OS_PROFILE: ${{ inputs.os }}
-        run: scripts/package.sh --os "$OS_PROFILE" --uefi ../uefi-uke --data-ramdisk "$GITHUB_WORKSPACE/data-seed/data.dbr"
+        run: |
+          set -euo pipefail
+          # upstream bug (docs/PROGRESS.md line 209): check-uke.py writes
+          # build/uke/check.json from the staged tree's working directory and
+          # does not create the directory first.
+          OUT=$(../UniXNU/unixnu status --json -D . | python3 -c 'import json,sys; print(json.load(sys.stdin)["output"])')
+          mkdir -p "$OUT/tree/build/uke"
+          scripts/package.sh --os "$OS_PROFILE" --uefi ../uefi-uke --data-ramdisk "$GITHUB_WORKSPACE/data-seed/data.dbr"
 
       # Always upload what was produced, even when pack/verify failed, so the
       # already-built payload is not lost to a packaging bug.
