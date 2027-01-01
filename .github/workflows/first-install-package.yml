@@ -1,8 +1,9 @@
 name: uke-first-install-package
 
 # Package-only fallback for a first install when the Data seed artifact already
-# exists from a previous uke-first-install run. The seed run id is an explicit
-# input; this workflow does not regenerate the seed or touch the tablet.
+# exists from a previous uke-first-install-seed/uke-first-install run. The seed
+# run id is an explicit input; this workflow does not regenerate the seed or
+# touch the tablet.
 
 on:
   workflow_dispatch:
