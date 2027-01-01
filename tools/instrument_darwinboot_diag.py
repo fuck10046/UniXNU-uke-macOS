@@ -187,6 +187,33 @@ def instrument_lzma(path: Path) -> str:
     return "patched"
 
 
+def reserve_actual_initrd_range() -> None:
+    """Keep the DXE allocator out of the whole loader-initrd window.
+
+    The live ABL initrd on this unit is 0xAF777000-0xB7FFE800, but the stock
+    MemoryMapLib only reserves the upper 96 MiB (0xB2000000-0xB8000000).  The
+    lower 64 MiB lives in the DXE Heap and gets allocated/overwritten before
+    DarwinBoot can read the payload.  The project's board.toml already treats
+    0xAE000000-0xB8000000 as the loader-initrd/UEFI-RtData/ABL-initrd window,
+    so use the same boundary and shrink the low heap accordingly.
+    """
+    path = Path("uefi-uke/Platforms/Xiaomi/ukePkg/Library/MemoryMapLib/MemoryMapLib.c")
+    text = path.read_text(encoding="utf-8")
+    old_heap = '  {"DXE Heap", 0xA80C0000, 0x09F40000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},\n'
+    new_heap = '  {"DXE Heap", 0xA80C0000, 0x05F40000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv, WRITE_BACK_XN},\n'
+    old_initrd = '  {"ABL initrd handoff", 0xB2000000, 0x06000000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},\n'
+    new_initrd = '  {"ABL initrd handoff", 0xAE000000, 0x0A000000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},\n'
+    if new_initrd in text:
+        print("initrd reservation already widened to 0xAE000000-0xB8000000")
+        return
+    assert text.count(old_heap) == 1, "DXE Heap entry anchor not found"
+    assert text.count(old_initrd) == 1, "ABL initrd handoff entry anchor not found"
+    text = text.replace(old_heap, new_heap, 1)
+    text = text.replace(old_initrd, new_initrd, 1)
+    path.write_text(text, encoding="utf-8")
+    print("initrd reservation widened to 0xAE000000-0xB8000000; DXE Heap shrunk to 0xA80C0000-0xAE000000")
+
+
 def main() -> None:
     dsc = Path("uefi-uke/Platforms/Xiaomi/ukePkg/uke.dsc")
     text = dsc.read_text(encoding="utf-8")
@@ -213,6 +240,8 @@ def main() -> None:
         path = Path(rel)
         assert path.is_file(), f"missing {path}"
         print(f"{path}: {instrument_lzma(path)}")
+
+    reserve_actual_initrd_range()
 
 
 if __name__ == "__main__":
