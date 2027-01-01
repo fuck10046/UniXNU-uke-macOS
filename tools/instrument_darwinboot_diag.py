@@ -40,6 +40,25 @@ def instrument_darwinboot(path: Path) -> str:
     assert text.count(old) == 1, "DarwinBoot guard anchor not found"
     text = text.replace(old, new, 1)
 
+    helper_anchor = (
+        "STATIC UINT32 U32 (CONST VOID *P) { return ReadUnaligned32 ((CONST UINT32 *)P); }\n"
+        "STATIC UINT64 U64 (CONST VOID *P) { return ReadUnaligned64 ((CONST UINT64 *)P); }\n"
+    )
+    helper_add = (
+        "\nSTATIC\nUINT64\nDiagFnv1a (\n  IN CONST UINT8  *Data,\n  IN UINTN        Size\n  )\n{\n"
+        "  UINT64  Hash;\n"
+        "  UINTN   Index;\n\n"
+        "  Hash = 1469598103934665603ULL;\n"
+        "  for (Index = 0; Index < Size; Index++) {\n"
+        "    Hash ^= Data[Index];\n"
+        "    Hash *= 1099511628211ULL;\n"
+        "  }\n"
+        "  return Hash;\n"
+        "}\n"
+    )
+    assert text.count(helper_anchor) == 1, "DarwinBoot U32/U64 helper anchor not found"
+    text = text.replace(helper_anchor, helper_anchor + helper_add, 1)
+
     replacements = [
         (
             "  Status = gBS->HandleProtocol (Request->Volume, &gEfiSimpleFileSystemProtocolGuid, (VOID **)&Fs);\n",
@@ -111,6 +130,21 @@ def instrument_darwinboot(path: Path) -> str:
         ),
         (
             "  FreePool (LzmaPath);\n  Status = DecompressKernel (Compressed, CompressedSize, Image, ImageSize);\n  FreePool (Compressed);\n  return Status;\n",
+            '  DEBUG ((DEBUG_ERROR, "DARWINBOOT_FAIL_STEP_DIAG lzma bytes=%lu fnv=%016lx first=%08x %08x last=%08x\\n",\n'
+            '          (UINT64)CompressedSize,\n'
+            '          DiagFnv1a ((CONST UINT8 *)Compressed, CompressedSize),\n'
+            '          ReadUnaligned32 ((CONST UINT32 *)Compressed),\n'
+            '          ReadUnaligned32 ((CONST UINT32 *)((CONST UINT8 *)Compressed + 4)),\n'
+            '          ReadUnaligned32 ((CONST UINT32 *)((CONST UINT8 *)Compressed + CompressedSize - 4))));\n'
+            '  for (UINTN ChunkOff = 0; ChunkOff < CompressedSize; ChunkOff += (4 * 1024 * 1024)) {\n'
+            '    UINTN ChunkLen = CompressedSize - ChunkOff;\n'
+            '    if (ChunkLen > (4 * 1024 * 1024)) {\n'
+            '      ChunkLen = (4 * 1024 * 1024);\n'
+            '    }\n'
+            '    DEBUG ((DEBUG_ERROR, "DARWINBOOT_FAIL_STEP_DIAG chunk off=%lu len=%lu fnv=%016lx\\n",\n'
+            '            (UINT64)ChunkOff, (UINT64)ChunkLen,\n'
+            '            DiagFnv1a ((CONST UINT8 *)Compressed + ChunkOff, ChunkLen)));\n'
+            '  }\n'
             '  FreePool (LzmaPath);\n  Status = DecompressKernel (Compressed, CompressedSize, Image, ImageSize);\n  if (EFI_ERROR (Status)) {\n    DEBUG ((DEBUG_ERROR, "DARWINBOOT_FAIL_STEP_DIAG decompress status=%r\\n", Status));\n  }\n  FreePool (Compressed);\n  return Status;\n',
         ),
         (
@@ -121,6 +155,33 @@ def instrument_darwinboot(path: Path) -> str:
     for old_part, new_part in replacements:
         assert text.count(old_part) == 1, f"anchor count {text.count(old_part)}: {old_part[:80]!r}"
         text = text.replace(old_part, new_part, 1)
+
+    path.write_text(text, encoding="utf-8")
+    return "patched"
+
+
+def instrument_lzma(path: Path) -> str:
+    text = path.read_text(encoding="utf-8")
+    if "DARWINBOOT_FAIL_STEP_DIAG lzma sdk" in text:
+        return "already patched"
+
+    old = "  if (Recorded != DestinationSize) {\n    return EFI_INVALID_PARAMETER;\n  }\n"
+    new = (
+        '  DEBUG ((DEBUG_ERROR, "DARWINBOOT_FAIL_STEP_DIAG lzma header recorded=%lu destination=%lu source=%lu\\n",\n'
+        "          (UINT64)Recorded, (UINT64)DestinationSize, (UINT64)SourceSize));\n"
+        "  if (Recorded != DestinationSize) {\n    return EFI_INVALID_PARAMETER;\n  }\n"
+    )
+    assert text.count(old) == 1, "DarwinBootLzma header anchor not found"
+    text = text.replace(old, new, 1)
+
+    old2 = "  FreePool (Scratch);\n\n  if ((Result != SZ_OK) || (DecodedSize != DestinationSize)) {\n    return EFI_INVALID_PARAMETER;\n  }\n"
+    new2 = (
+        '  DEBUG ((DEBUG_ERROR, "DARWINBOOT_FAIL_STEP_DIAG lzma sdk result=%d status=%d decoded=%lu encoded=%lu recorded=%lu\\n",\n'
+        "          (INT32)Result, (INT32)Status, (UINT64)DecodedSize, (UINT64)EncodedSize, (UINT64)Recorded));\n"
+        "  FreePool (Scratch);\n\n  if ((Result != SZ_OK) || (DecodedSize != DestinationSize)) {\n    return EFI_INVALID_PARAMETER;\n  }\n"
+    )
+    assert text.count(old2) == 1, "DarwinBootLzma result anchor not found"
+    text = text.replace(old2, new2, 1)
 
     path.write_text(text, encoding="utf-8")
     return "patched"
@@ -144,6 +205,14 @@ def main() -> None:
         path = Path(rel)
         assert path.is_file(), f"missing {path}"
         print(f"{path}: {instrument_darwinboot(path)}")
+
+    for rel in (
+        "UniXNU/package/DarwinBootPkg/Driver/Lzma/DarwinBootLzma.c",
+        "UniXNU/drivers/DarwinBoot/DarwinBootPkg/Driver/Lzma/DarwinBootLzma.c",
+    ):
+        path = Path(rel)
+        assert path.is_file(), f"missing {path}"
+        print(f"{path}: {instrument_lzma(path)}")
 
 
 if __name__ == "__main__":
