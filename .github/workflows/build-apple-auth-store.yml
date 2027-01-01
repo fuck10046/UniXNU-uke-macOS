@@ -181,6 +181,14 @@ jobs:
           sm = p_mm.read_text(encoding='utf-8')
           if '#include <ifaddrs.h>' not in sm:
               sm = '#include <ifaddrs.h>\n#include <net/if_dl.h>\n' + sm
+          # The GSA header-fallback injection below uses rw_dict_get_key_ci in
+          # functions that appear before its definition in this upstream file.
+          # Give the compiler a prototype without moving the helper.
+          rw_decl = 'static id rw_dict_get_key_ci(NSDictionary *dict, NSString *key);\n'
+          if rw_decl not in sm:
+              security_import = '#import <Security/Security.h>\n'
+              assert security_import in sm, 'Missing Security import anchor in AppleAuthStoreCompat.mm'
+              sm = sm.replace(security_import, security_import + rw_decl, 1)
           anchor = '\tconst char *pn = getprogname();\n\tif (pn != NULL && *pn != \'\\0\') {\n\t\tstrlcpy(g_proc, pn, sizeof(g_proc));\n\t}\n'
           assert anchor in sm, 'Missing getprogname() anchor in AppleAuthStoreCompat.mm'
           alias_block = anchor + (
