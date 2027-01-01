@@ -1,0 +1,43 @@
+name: inspect-first-install-artifact
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download first-install images artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: first-install-images-macos-27.3-uke
+          run-id: 53136753937
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          path: art
+
+      - name: List files and payload metadata
+        run: |
+          set -euo pipefail
+          find art -type f -printf '%p %s\n' | sort | tee report.txt
+          shopt -s globstar nullglob
+          for p in art/**/payload.json; do
+            echo "===== $p ====="
+            cat "$p"
+          done
+          for p in art/**/unixnu.toml; do
+            echo "===== $p ====="
+            cat "$p"
+          done
+
+      - name: Upload report
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifact-inspect
+          path: |
+            report.txt
+            art/**/payload.json
