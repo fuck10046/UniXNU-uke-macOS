@@ -127,6 +127,11 @@ jobs:
           print("IortDtDxe disabled in uke.fdf")
           PY
 
+      - name: Enable UniXNU Advanced Logger capture and DarwinBoot stage diagnostics
+        run: |
+          set -euo pipefail
+          python3 UniXNU-uke/tools/instrument_darwinboot_diag.py
+
       - name: Restore cached uke UEFI DXE binaries
         id: uefi-bins-cache
         uses: actions/cache/restore@v4
