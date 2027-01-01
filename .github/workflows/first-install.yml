@@ -186,6 +186,19 @@ jobs:
             echo "warning: device/.cache/firmware/uke-gpu not present"
           fi
 
+      # The 2027-01-01 sensor change embeds the 148,049-byte uke-sensors.pack
+      # into __DATA_CONST. The 26C5035r prelink layout is 71,064 bytes too
+      # small for that segment, so omit the optional pack for this first
+      # install. (The build script has an explicit empty-pack fallback.)
+      - name: Omit the optional sensor pack from the first-install kernel
+        run: |
+          for p in device/.cache/firmware/sensors/uke-sensors.pack UniXNU/.cache/firmware/sensors/uke-sensors.pack; do
+            if [ -f "$p" ]; then
+              echo "removing $p ($(wc -c < "$p") bytes)"
+              rm -f "$p"
+            fi
+          done
+
       # Same environment-only adaptations as build-kernel-min.yml: expose the
       # board package (kits/uke) to build-arm-driver and tolerate warning names
       # that the runner's newer clang no longer knows.
@@ -200,6 +213,7 @@ jobs:
               'device/scripts/build-macos27-legacy-display.py',
               'device/scripts/build-native-adreno-kits.py',
               'device/scripts/build-adreno740-accelerator.py',
+              'UniXNU/scripts/build-macos27-legacy-display.py',
           ]
           for name in targets:
               p = pathlib.Path(name)
@@ -217,6 +231,11 @@ jobs:
                   anchor = "'-Wno-unused-parameter'"
                   if anchor in s:
                       s = s.replace(anchor, anchor + ", '-Wno-unknown-warning-option'", 1)
+                      changed = True
+              if name.endswith('/build-macos27-legacy-display.py'):
+                  old_pack = "        sp_bytes = sp_bin.read_bytes() if sp_bin else b''"
+                  if old_pack in s:
+                      s = s.replace(old_pack, "        sp_bytes = b''  # first-install: omit sensor pack", 1)
                       changed = True
               if changed:
                   p.write_text(s)
