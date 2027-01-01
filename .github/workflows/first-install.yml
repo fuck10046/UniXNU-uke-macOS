@@ -173,6 +173,59 @@ jobs:
           key: uke-xiaomi-firmware-device-v4-cn
           restore-keys: uke-xiaomi-firmware-device-
 
+      # The archive recipes look in the core checkout's .cache/firmware for
+      # the A732 GPU firmware, while our firmware cache lives under device/.
+      - name: Expose A732 GPU firmware to core checkout path
+        run: |
+          if [ -d device/.cache/firmware/uke-gpu ]; then
+            mkdir -p UniXNU/.cache/firmware
+            rm -rf UniXNU/.cache/firmware/uke-gpu
+            cp -R device/.cache/firmware/uke-gpu UniXNU/.cache/firmware/uke-gpu
+            echo "copied uke-gpu firmware to UniXNU/.cache/firmware"
+          else
+            echo "warning: device/.cache/firmware/uke-gpu not present"
+          fi
+
+      # Same environment-only adaptations as build-kernel-min.yml: expose the
+      # board package (kits/uke) to build-arm-driver and tolerate warning names
+      # that the runner's newer clang no longer knows.
+      - name: Tolerate newer clang warning names and expose kits/uke headers
+        run: |
+          set -x
+          python3 - <<'PY'
+          import pathlib
+          targets = [
+              'UniXNU/scripts/build-arm-driver.py',
+              'device/scripts/build-native-legacy-display.py',
+              'device/scripts/build-macos27-legacy-display.py',
+              'device/scripts/build-native-adreno-kits.py',
+              'device/scripts/build-adreno740-accelerator.py',
+          ]
+          for name in targets:
+              p = pathlib.Path(name)
+              if not p.is_file():
+                  print('skipped (absent):', name)
+                  continue
+              s = p.read_text()
+              changed = False
+              if name == 'UniXNU/scripts/build-arm-driver.py' and "kits/uke" not in s:
+                  kit_anchor = "'-I', str(ROOT / 'kits/sheng')"
+                  if kit_anchor in s:
+                      s = s.replace(kit_anchor, "'-I', str(ROOT / 'kits/uke'), '-I', str(ROOT / 'kits/sheng')", 1)
+                      changed = True
+              if '-Wno-unknown-warning-option' not in s:
+                  anchor = "'-Wno-unused-parameter'"
+                  if anchor in s:
+                      s = s.replace(anchor, anchor + ", '-Wno-unknown-warning-option'", 1)
+                      changed = True
+              if changed:
+                  p.write_text(s)
+                  print('patched:', name)
+              else:
+                  print('already patched / anchor not found:', name)
+          PY
+          grep -n "unknown-warning-option\|kits/uke" UniXNU/scripts/build-arm-driver.py device/scripts/build-native-legacy-display.py device/scripts/build-macos27-legacy-display.py device/scripts/build-native-adreno-kits.py device/scripts/build-adreno740-accelerator.py || true
+
       - name: tools
         run: |
           brew install dtc llvm lld cmake ninja mtools unifdef bison pkgconf blacktop/tap/ipsw
