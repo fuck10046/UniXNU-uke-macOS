@@ -1,0 +1,210 @@
+name: uke-first-install-package
+
+# Package-only fallback for a first install when the Data seed artifact already
+# exists from a previous uke-first-install run. The seed run id is an explicit
+# input; this workflow does not regenerate the seed or touch the tablet.
+
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: "OS profile of the images"
+        type: choice
+        options:
+          - macos-27.3-uke
+          - macos-27.3-26C5035r
+        default: macos-27.3-uke
+      data_gib:
+        description: "Data seed size of the seed run"
+        required: false
+        default: "192"
+      seed_run_id:
+        description: "Run id holding the uke-macos-data-seed-<size>g artifact"
+        required: true
+        default: "53097730077"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: first-install-package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare-firmware:
+    uses: ./.github/workflows/fetch-xiaomi-firmware.yml
+    with:
+      checkout_path: device
+      cache_key: v4-cn
+
+  package:
+    needs: prepare-firmware
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+
+      - name: Check out UniXNU
+        uses: actions/checkout@v4
+        with:
+          repository: TongHuaQWQ/UniXNU
+          ref: 1b9e53a2e38b80a716c920d438b28b8d55bfe2cc
+          path: UniXNU
+          submodules: recursive
+
+      - name: Check out the SM7675 SoC layer
+        uses: actions/checkout@v4
+        with:
+          repository: Allenwdk/UniXNU-sm7675-common
+          ref: 98618c197e789acfd7ac6755ad23bf7e04881780
+          path: UniXNU-sm7675-common
+
+      - name: Check out the device firmware
+        uses: actions/checkout@v4
+        with:
+          # Use the 16K fork that the successful build-uefi run uses; the
+          # upstream Allenwdk checkout has no Resources/DTBs/uke.dtb.
+          repository: TongHuaQWQ/uefi-uke
+          ref: uke
+          path: uefi-uke
+          submodules: recursive
+
+      - name: Download the Data seed from the earlier seed run
+        uses: actions/download-artifact@v4
+        with:
+          name: uke-macos-data-seed-${{ inputs.data_gib || '192' }}g
+          path: data-seed
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.seed_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Restore Xiaomi firmware cache (GPU, VPU, touch, Bluetooth, devauth)
+        uses: actions/cache/restore@v4
+        with:
+          path: device/.cache/firmware
+          key: uke-xiaomi-firmware-device-v4-cn
+          restore-keys: uke-xiaomi-firmware-device-
+
+      - name: tools
+        run: |
+          brew install dtc llvm lld cmake ninja mtools unifdef bison pkgconf blacktop/tap/ipsw
+          {
+            echo "/opt/homebrew/opt/llvm/bin"
+            echo "/opt/homebrew/opt/lld/bin"
+            echo "/opt/homebrew/opt/bison/bin"
+          } >> "$GITHUB_PATH"
+          ok=1
+          for t in clang xcodebuild make git python3 ninja cmake dtc fdtget fdtput aea \
+                   compression_tool mformat mcopy ipsw; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
+          done
+          for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            [ -f "/opt/homebrew/opt/llvm/bin/$t" ] || [ -f "/opt/homebrew/opt/lld/bin/$t" ] \
+              || { echo "missing tool: $t"; ok=0; }
+          done
+          [ "$ok" = 1 ]
+
+      - name: layout
+        working-directory: device
+        run: |
+          ok=1
+          for path in ../UniXNU/unixnu ../UniXNU/scripts/unixnu/cli.py \
+                      ../UniXNU-sm7675-common/soc.toml \
+                      ../uefi-uke/Resources/Configs/uke.toml \
+                      ../uefi-uke/Platforms/Xiaomi/ukePkg/uke.dsc \
+                      ../uefi-uke/Resources/Scripts/mkbootimg.py \
+                      ../uefi-uke/Resources/DTBs/uke.dtb; do
+            [ -e "$path" ] || { echo "missing checkout path: $path"; ok=0; }
+          done
+          [ "$ok" = 1 ]
+          test -s ../data-seed/data.dbr
+
+      - name: platform seed
+        env:
+          seed: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+        run: |
+          if ! [[ "$seed" =~ ^[0-9a-fA-F]{8}$ ]]; then
+            echo 'Set the repository secret UNIXNU_UNIQUE_CHIP_ID: the platform seed of the device, 8 hex digits.' >&2
+            exit 1
+          fi
+
+      # package.sh calls `unixnu release`, whose pack step resets args.ramdisk to
+      # None and looks only at board.toml [bootimg] dtb. This board has no such
+      # key and its ABL ignores boot's ramdisk, so:
+      #   - use uefi-uke's stock DTB for bootimg;
+      #   - keep boot.img's ramdisk empty; payload.img goes into vendor_boot.
+      # The board's [payload.runtime] is parked at enabled=false even though the
+      # current defconfig has CONFIG_XNU_OWNER_DATA_MOUNT=y. For this first
+      # install enable it with the 192 GiB seed so payload.img gets the owner
+      # trust cache; leave the optional GPU addon for the Updater to install
+      # after the system boots.
+      - name: Configure DTB and empty boot ramdisk
+        working-directory: device
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+          p = Path('board.toml')
+          s = p.read_text(encoding='utf-8')
+          dtb = str(Path('../uefi-uke/Resources/DTBs/uke.dtb').resolve())
+          boot = re.search(r'(?m)^\[bootimg\.image\]\s*$', s)
+          assert boot, 'missing [bootimg.image] table'
+          s = s[:boot.start()] + f'[bootimg]\ndtb = "{dtb}"\n\n' + s[boot.start():]
+          runtime = re.search(r'(?m)^\[payload\.runtime\]\s*$', s)
+          assert runtime, 'missing [payload.runtime] table'
+          i = runtime.start()
+          nxt = re.search(r'(?m)^\[', s[runtime.end():])
+          j = runtime.end() + nxt.start() if nxt else len(s)
+          section = s[i:j]
+          section, count = re.subn(r'(?m)^enabled = false[ \t]*$', 'enabled = true', section, count=1)
+          assert count == 1, 'payload.runtime is no longer disabled'
+          section, count = re.subn(r'(?m)^# gpu_addon = false[ \t]*$', 'gpu_addon = false', section, count=1)
+          assert count == 1, 'payload.runtime gpu_addon line changed'
+          s = s[:i] + section + s[j:]
+          p.write_text(s, encoding='utf-8')
+          q = Path('../UniXNU/scripts/unixnu/cli.py')
+          c = q.read_text(encoding='utf-8')
+          old = '    args.fd = args.ramdisk = args.output = None\n'
+          new = '    args.fd = args.output = None\n    args.ramdisk = "none"\n'
+          assert old in c, 'cli.py pack step changed; refusing to guess'
+          q.write_text(c.replace(old, new, 1), encoding='utf-8')
+          print('boot DTB:', dtb)
+          print('pack ramdisk: empty (payload travels in vendor_boot)')
+          print('payload.runtime: enabled=true, gpu_addon=false (owner trust cache only)')
+          PY
+
+      - name: package
+        working-directory: device
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          UNIXNU_DTB: ${{ github.workspace }}/uefi-uke/Resources/DTBs/uke.dtb
+          GITHUB_TOKEN: ${{ github.token }}
+          OS_PROFILE: ${{ inputs.os }}
+        run: scripts/package.sh --os "$OS_PROFILE" --uefi ../uefi-uke --data-ramdisk "$GITHUB_WORKSPACE/data-seed/data.dbr"
+
+      # Always upload what was produced, even when pack/verify failed, so the
+      # already-built payload is not lost to a packaging bug.
+      - name: images
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: first-install-images-${{ inputs.os }}
+          retention-days: 3
+          if-no-files-found: warn
+          path: |
+            UniXNU/out/uke/*/*/boot/boot.img
+            UniXNU/out/uke/*/*/boot/boot.json
+            UniXNU/out/uke/*/*/payload/payload.img
+            UniXNU/out/uke/*/*/payload/payload.json
+            UniXNU/out/uke/*/*/kernel/kernel.macho
+            UniXNU/out/uke/*/*/package.manifest.json
+            UniXNU/out/uke/*/*/logs/*
