@@ -3,7 +3,8 @@ name: uke-first-install
 # First-install build for Xiaomi Pad 7 (uke), native 16K macOS 27.3 (26C5035r).
 # Fork-only workflow, based on package.yml, with two additions the upstream
 # package workflow lacks:
-#   1. build the 192 GiB Data seed with a pre-created local user (unixnu/unixnu),
+#   1. build the 192 GiB Data seed with a pre-created local user (nina, password
+#      from the UNIXNU_ADMIN_PASSWORD repository secret),
 #      auto-login and Setup Assistant skipped, and pass it to package.sh;
 #   2. supply uefi-uke's DTB (the board.toml has no [bootimg] dtb key) and keep
 #      the boot image's ramdisk empty: the uke ABL ignores boot's ramdisk and
@@ -27,6 +28,10 @@ on:
         description: "Logical APFS Data size in GiB (256 GB -> 192)"
         required: false
         default: "192"
+      seed_user:
+        description: "Admin account created inside the 192 GiB Data seed"
+        required: false
+        default: "nina"
 
 permissions:
   contents: read
@@ -74,12 +79,16 @@ jobs:
           ./unixnu fetch -D ../device
           ./unixnu ipsw fetch OS -D ../device | tee /tmp/os-member.txt
 
-      - name: Build the Data seed (192 GiB, unixnu/unixnu, skip setup + auto-login)
+      - name: Build the Data seed (192 GiB, admin from inputs/secret, skip setup + auto-login)
         working-directory: UniXNU
         env:
           DATA_GIB: ${{ inputs.data_gib || '192' }}
+          ADMIN_USER: ${{ inputs.seed_user || 'nina' }}
+          ADMIN_PASSWORD: ${{ secrets.UNIXNU_ADMIN_PASSWORD }}
         run: |
           set -euo pipefail
+          test -n "$ADMIN_USER"
+          test -n "$ADMIN_PASSWORD"
           OS=$(tail -1 /tmp/os-member.txt)
           case "$OS" in
             *.aea)
@@ -98,7 +107,7 @@ jobs:
             --gib "$DATA_GIB" \
             --volume-uuid "BB2462E2-040E-4F82-9C69-CACB7A872551" \
             --skip-setup \
-            --user "unixnu:unixnu" \
+            --user "${ADMIN_USER}:${ADMIN_PASSWORD}" \
             --auto-login
           ls -lh build/macos-data-seed/data.dbr
           shasum -a 256 build/macos-data-seed/data.dbr | tee build/macos-data-seed/data.dbr.sha256
