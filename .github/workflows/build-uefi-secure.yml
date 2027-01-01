@@ -108,9 +108,23 @@ jobs:
               assert old_block in r, "RAW.inc block changed"
               r = r.replace(old_block, new_block, 1)
               raw.write_text(r)
+          # IortDtDxe looks for an "DT BLOB" / "XBL DT" / "XBL_DT" memory
+          # region that uke's MemoryMapLib does not expose; with the null
+          # PlatformPeiLib the region is absent and the driver scans with an
+          # uninitialised descriptor, crashing Dxe. It only tweaks UFS cache
+          # coherency in the XBL DT, so exclude it from the uke FDF.
+          fdf = Path('uefi-uke/Platforms/Xiaomi/ukePkg/uke.fdf')
+          t = fdf.read_text()
+          old_iort = '  INF QcomPkg/Drivers/IortDtDxe/IortDtDxe.inf\n'
+          new_iort = '  # INF QcomPkg/Drivers/IortDtDxe/IortDtDxe.inf  # disabled: no DT BLOB/XBL DT region in uke MemoryMapLib\n'
+          if old_iort in t:
+              fdf.write_text(t.replace(old_iort, new_iort, 1))
+          elif new_iort not in t:
+              print("IortDtDxe INF anchor not found")
           print("PlatformPeiLib override:", lib.strip())
           print("UKE_VENDOR_BUTTONS=0")
           print("RAW.inc SecParti gated behind UKE_VENDOR_HW")
+          print("IortDtDxe disabled in uke.fdf")
           PY
 
       - name: Restore cached uke UEFI DXE binaries
