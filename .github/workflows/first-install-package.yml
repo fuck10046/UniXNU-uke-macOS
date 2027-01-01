@@ -256,6 +256,24 @@ jobs:
           new = '    args.fd = args.output = None\n    args.ramdisk = "none"\n'
           assert old in c, 'cli.py pack step changed; refusing to guess'
           q.write_text(c.replace(old, new, 1), encoding='utf-8')
+          # The 2026-12-25 device main moves uke to the native three-tier
+          # 3xE + 4xM + 1xP CPU topology, but this core's ADT generator still
+          # accepts only the older E/P values. XNU already reads cluster-type
+          # as a character; let M through unchanged so the board DTS keeps
+          # the middle (A720) cluster instead of relabelling it as P.
+          d = Path('../UniXNU/scripts/unixnu/devicetree.py')
+          t = d.read_text(encoding='utf-8')
+          old = "            if kind not in (['E'], ['P']):"
+          new = "            if kind not in (['E'], ['M'], ['P']):"
+          if old in t:
+              t = t.replace(old, new, 1)
+              t = t.replace('must be "E" or "P"', 'must be "E", "M" or "P"')
+              d.write_text(t, encoding='utf-8')
+              print('devicetree.py: allow cluster-type M (3-tier 3E/4M/1P)')
+          elif new in t:
+              print('devicetree.py: M cluster-type already allowed')
+          else:
+              raise AssertionError('devicetree.py cluster-type check changed; refusing to guess')
           print('boot DTB:', dtb)
           print('pack ramdisk: empty (payload travels in vendor_boot)')
           print('payload.runtime: enabled=true, gpu_addon=false, bluetooth_tool disabled (owner trust cache only)')
