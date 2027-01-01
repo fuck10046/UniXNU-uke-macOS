@@ -1,0 +1,264 @@
+name: uke-first-install
+
+# First-install build for Xiaomi Pad 7 (uke), native 16K macOS 27.3 (26C5035r).
+# Fork-only workflow, based on package.yml, with two additions the upstream
+# package workflow lacks:
+#   1. build the 192 GiB Data seed with a pre-created local user (unixnu/unixnu),
+#      auto-login and Setup Assistant skipped, and pass it to package.sh;
+#   2. supply uefi-uke's DTB (the board.toml has no [bootimg] dtb key) and keep
+#      the boot image's ramdisk empty: the uke ABL ignores boot's ramdisk and
+#      loads the payload from vendor_boot's vendor ramdisk.
+#
+# The platform seed is the repository secret UNIXNU_UNIQUE_CHIP_ID.
+# The workflow also uploads payload.img; vendor_boot.img is packed from it on
+# the host because the package workflow does not emit a vendor_boot image.
+
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: "OS profile of the images"
+        type: choice
+        options:
+          - macos-27.3-uke
+          - macos-27.3-26C5035r
+        default: macos-27.3-uke
+      data_gib:
+        description: "Logical APFS Data size in GiB (256 GB -> 192)"
+        required: false
+        default: "192"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: first-install-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  data-seed:
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: Check out UniXNU (macos tip)
+        uses: actions/checkout@v4
+        with:
+          repository: TongHuaQWQ/UniXNU
+          ref: macos
+          path: UniXNU
+          submodules: recursive
+
+      - name: Check out the SM7675 SoC layer
+        uses: actions/checkout@v4
+        with:
+          repository: Allenwdk/UniXNU-sm7675-common
+          ref: 98618c197e789acfd7ac6755ad23bf7e04881780
+          path: UniXNU-sm7675-common
+
+      - name: Host tools
+        run: brew install openssl@3 ipsw
+
+      - name: Fetch the macOS 27.3 OS member
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          ./unixnu ipsw fetch OS -D ../device | tee /tmp/os-member.txt
+
+      - name: Build the Data seed (192 GiB, unixnu/unixnu, skip setup + auto-login)
+        working-directory: UniXNU
+        env:
+          DATA_GIB: ${{ inputs.data_gib || '192' }}
+        run: |
+          set -euo pipefail
+          OS=$(tail -1 /tmp/os-member.txt)
+          case "$OS" in
+            *.aea)
+              PLAIN=$(PYTHONPATH=scripts python3 -c 'import pathlib,sys; from unixnu.ipsw import decrypt_aea; print(decrypt_aea(pathlib.Path(sys.argv[1])))' "$OS" | tail -1)
+              rm -f "$OS"
+              OS="$PLAIN"
+              ;;
+          esac
+          test -f "$OS"
+          echo "OS image: $OS"
+          # Same sync the official build-data-seed workflow performs (adds the
+          # hdiutil container wait retry seen on macos-26).
+          curl -fsSL https://raw.githubusercontent.com/UniXNU/UniXNU/main/scripts/seed-data-grow.py -o scripts/seed-data-grow.py
+          mkdir -p build/macos-data-seed
+          sudo python3 scripts/make-macos-data-seed.py "$OS" build/macos-data-seed/data.dbr \
+            --gib "$DATA_GIB" \
+            --volume-uuid "BB2462E2-040E-4F82-9C69-CACB7A872551" \
+            --skip-setup \
+            --user "unixnu:unixnu" \
+            --auto-login
+          ls -lh build/macos-data-seed/data.dbr
+          shasum -a 256 build/macos-data-seed/data.dbr | tee build/macos-data-seed/data.dbr.sha256
+
+      - name: Upload the Data seed
+        uses: actions/upload-artifact@v4
+        with:
+          name: uke-macos-data-seed-${{ inputs.data_gib || '192' }}g
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            UniXNU/build/macos-data-seed/data.dbr
+            UniXNU/build/macos-data-seed/data.dbr.sha256
+
+  prepare-firmware:
+    uses: ./.github/workflows/fetch-xiaomi-firmware.yml
+    with:
+      checkout_path: device
+      cache_key: v4-cn
+
+  package:
+    needs: [prepare-firmware, data-seed]
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+
+      - name: Check out UniXNU
+        uses: actions/checkout@v4
+        with:
+          repository: TongHuaQWQ/UniXNU
+          ref: 1b9e53a2e38b80a716c920d438b28b8d55bfe2cc
+          path: UniXNU
+          submodules: recursive
+
+      - name: Check out the SM7675 SoC layer
+        uses: actions/checkout@v4
+        with:
+          repository: Allenwdk/UniXNU-sm7675-common
+          ref: 98618c197e789acfd7ac6755ad23bf7e04881780
+          path: UniXNU-sm7675-common
+
+      - name: Check out the device firmware
+        uses: actions/checkout@v4
+        with:
+          repository: Allenwdk/uefi-uke
+          path: uefi-uke
+          submodules: recursive
+
+      - name: Download the Data seed
+        uses: actions/download-artifact@v4
+        with:
+          name: uke-macos-data-seed-${{ inputs.data_gib || '192' }}g
+          path: data-seed
+
+      - name: Restore Xiaomi firmware cache (GPU, VPU, touch, Bluetooth, devauth)
+        uses: actions/cache/restore@v4
+        with:
+          path: device/.cache/firmware
+          key: uke-xiaomi-firmware-device-v4-cn
+          restore-keys: uke-xiaomi-firmware-device-
+
+      - name: tools
+        run: |
+          brew install dtc llvm lld cmake ninja mtools unifdef bison pkgconf blacktop/tap/ipsw
+          {
+            echo "/opt/homebrew/opt/llvm/bin"
+            echo "/opt/homebrew/opt/lld/bin"
+            echo "/opt/homebrew/opt/bison/bin"
+          } >> "$GITHUB_PATH"
+          ok=1
+          for t in clang xcodebuild make git python3 ninja cmake dtc fdtget fdtput aea \
+                   compression_tool mformat mcopy ipsw; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
+          done
+          for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            [ -f "/opt/homebrew/opt/llvm/bin/$t" ] || [ -f "/opt/homebrew/opt/lld/bin/$t" ] \
+              || { echo "missing tool: $t"; ok=0; }
+          done
+          [ "$ok" = 1 ]
+
+      - name: layout
+        working-directory: device
+        run: |
+          ok=1
+          for path in ../UniXNU/unixnu ../UniXNU/scripts/unixnu/cli.py \
+                      ../UniXNU-sm7675-common/soc.toml \
+                      ../uefi-uke/Resources/Configs/uke.toml \
+                      ../uefi-uke/Platforms/Xiaomi/ukePkg/uke.dsc \
+                      ../uefi-uke/Resources/Scripts/mkbootimg.py \
+                      ../uefi-uke/Resources/DTBs/uke.dtb; do
+            [ -e "$path" ] || { echo "missing checkout path: $path"; ok=0; }
+          done
+          [ "$ok" = 1 ]
+          test -s ../data-seed/data.dbr
+
+      - name: platform seed
+        env:
+          seed: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+        run: |
+          if ! [[ "$seed" =~ ^[0-9a-fA-F]{8}$ ]]; then
+            echo 'Set the repository secret UNIXNU_UNIQUE_CHIP_ID: the platform seed of the device, 8 hex digits.' >&2
+            exit 1
+          fi
+
+      # package.sh calls `unixnu release`, whose pack step resets args.ramdisk to
+      # None and looks only at board.toml [bootimg] dtb. This board has no such
+      # key and its ABL ignores boot's ramdisk, so:
+      #   - use uefi-uke's stock DTB for bootimg;
+      #   - keep boot.img's ramdisk empty; payload.img goes into vendor_boot.
+      - name: Configure DTB and empty boot ramdisk
+        working-directory: device
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          p = Path('board.toml')
+          s = p.read_text()
+          dtb = str(Path('../uefi-uke/Resources/DTBs/uke.dtb').resolve())
+          assert '[bootimg.image]' in s
+          s = s.replace('[bootimg.image]', f'[bootimg]\ndtb = "{dtb}"\n\n[bootimg.image]', 1)
+          p.write_text(s)
+          q = Path('../UniXNU/scripts/unixnu/cli.py')
+          c = q.read_text()
+          old = '    args.fd = args.ramdisk = args.output = None\n'
+          new = '    args.fd = args.output = None\n    args.ramdisk = "none"\n'
+          assert old in c, 'cli.py pack step changed; refusing to guess'
+          q.write_text(c.replace(old, new, 1))
+          print('boot DTB:', dtb)
+          print('pack ramdisk: empty (payload travels in vendor_boot)')
+          PY
+
+      - name: package
+        working-directory: device
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          UNIXNU_DTB: ${{ github.workspace }}/uefi-uke/Resources/DTBs/uke.dtb
+          GITHUB_TOKEN: ${{ github.token }}
+          OS_PROFILE: ${{ inputs.os }}
+        run: scripts/package.sh --os "$OS_PROFILE" --uefi ../uefi-uke --data-ramdisk "$GITHUB_WORKSPACE/data-seed/data.dbr"
+
+      # Always upload what was produced, even when pack/verify failed, so the
+      # already-built payload is not lost to a packaging bug.
+      - name: images
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: first-install-images-${{ inputs.os }}
+          retention-days: 3
+          if-no-files-found: warn
+          path: |
+            UniXNU/out/uke/*/*/boot/boot.img
+            UniXNU/out/uke/*/*/boot/boot.json
+            UniXNU/out/uke/*/*/payload/payload.img
+            UniXNU/out/uke/*/*/payload/payload.json
+            UniXNU/out/uke/*/*/kernel/kernel.macho
+            UniXNU/out/uke/*/*/package.manifest.json
+            UniXNU/out/uke/*/*/logs/*
