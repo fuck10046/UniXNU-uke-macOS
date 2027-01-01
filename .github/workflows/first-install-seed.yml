@@ -1,0 +1,113 @@
+name: uke-first-install-seed
+
+# Build only the 192 GiB Data seed artifact (no kernel/package build).
+# Admin account name comes from seed_user; its password comes from the
+# UNIXNU_ADMIN_PASSWORD repository secret.
+
+on:
+  workflow_dispatch:
+    inputs:
+      data_gib:
+        description: "Logical APFS Data size in GiB (256 GB -> 192)"
+        required: false
+        default: "192"
+      seed_user:
+        description: "Admin account created inside the 192 GiB Data seed"
+        required: false
+        default: "nina"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: first-install-seed-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  data-seed:
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - name: Check out the device repository
+        uses: actions/checkout@v4
+        with:
+          path: device
+
+      - name: Check out UniXNU (macos tip)
+        uses: actions/checkout@v4
+        with:
+          repository: TongHuaQWQ/UniXNU
+          ref: macos
+          path: UniXNU
+          submodules: recursive
+
+      - name: Check out the SM7675 SoC layer
+        uses: actions/checkout@v4
+        with:
+          repository: Allenwdk/UniXNU-sm7675-common
+          ref: e5c8d35c32381613e72d37b5dfdc3d65c923b39e
+          path: UniXNU-sm7675-common
+
+      - name: Host tools
+        run: brew install openssl@3 ipsw
+
+      - name: Fetch the macOS 27.3 OS member
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          # ipsw fetch needs the resolved board/SoC cache that `unixnu fetch` writes.
+          ./unixnu fetch -D ../device
+          ./unixnu ipsw fetch OS -D ../device | tee /tmp/os-member.txt
+
+      - name: Build the Data seed (192 GiB, admin from inputs/secret, skip setup + auto-login)
+        working-directory: UniXNU
+        env:
+          DATA_GIB: ${{ inputs.data_gib || '192' }}
+          ADMIN_USER: ${{ inputs.seed_user || 'nina' }}
+          ADMIN_PASSWORD: ${{ secrets.UNIXNU_ADMIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$ADMIN_USER"
+          test -n "$ADMIN_PASSWORD"
+          OS=$(tail -1 /tmp/os-member.txt)
+          case "$OS" in
+            *.aea)
+              PLAIN=$(PYTHONPATH=scripts python3 -c 'import pathlib,sys; from unixnu.ipsw import decrypt_aea; print(decrypt_aea(pathlib.Path(sys.argv[1])))' "$OS" | tail -1)
+              rm -f "$OS"
+              OS="$PLAIN"
+              ;;
+          esac
+          test -f "$OS"
+          echo "OS image: $OS"
+          # Same sync the official build-data-seed workflow performs (adds the
+          # hdiutil container wait retry seen on macos-26).
+          curl -fsSL https://raw.githubusercontent.com/UniXNU/UniXNU/main/scripts/seed-data-grow.py -o scripts/seed-data-grow.py
+          mkdir -p build/macos-data-seed
+          sudo python3 scripts/make-macos-data-seed.py "$OS" build/macos-data-seed/data.dbr \
+            --gib "$DATA_GIB" \
+            --volume-uuid "BB2462E2-040E-4F82-9C69-CACB7A872551" \
+            --skip-setup \
+            --user "${ADMIN_USER}:${ADMIN_PASSWORD}" \
+            --auto-login
+          ls -lh build/macos-data-seed/data.dbr
+          shasum -a 256 build/macos-data-seed/data.dbr | tee build/macos-data-seed/data.dbr.sha256
+
+      - name: Upload the Data seed
+        uses: actions/upload-artifact@v4
+        with:
+          name: uke-macos-data-seed-${{ inputs.data_gib || '192' }}g
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            UniXNU/build/macos-data-seed/data.dbr
+            UniXNU/build/macos-data-seed/data.dbr.sha256
+
+  prepare-firmware:
+    uses: ./.github/workflows/fetch-xiaomi-firmware.yml
+    with:
+      checkout_path: device
+      cache_key: v4-cn
+
