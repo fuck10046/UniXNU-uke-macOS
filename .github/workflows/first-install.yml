@@ -266,6 +266,53 @@ jobs:
           print('payload.runtime: enabled=true, gpu_addon=false, bluetooth_tool disabled (owner trust cache only)')
           PY
 
+      # package.sh's `unixnu release` builds the target config directly, but
+      # uke-macos_defconfig has CONFIG_XNU_BUILD_ARCHIVES=y. The archive
+      # scripts need the linked reference kernel and compile records produced
+      # by the separate bootstrap pass. This mirrors build-kernel-min.yml:
+      # build bootstrap_defconfig, then stage its candidate kernel into the
+      # target tree before package.sh runs its final kernel build.
+      - name: Prime kernel archives (bootstrap records + target candidate)
+        working-directory: device
+        env:
+          MAKEFLAGS: -k
+          UNIXNU_DTB: ${{ github.workspace }}/uefi-uke/Resources/DTBs/uke.dtb
+          OS_PROFILE: ${{ inputs.os }}
+        run: |
+          set -euo pipefail
+          if [ "$OS_PROFILE" != "macos-27.3-uke" ]; then
+            echo "This first-install workflow is wired for macos-27.3-uke only." >&2
+            exit 1
+          fi
+          CORE=../UniXNU/unixnu
+          "$CORE" fetch -D .
+          if [ -f drivers/Ath12kWifi/tools/fetch-sources.py ]; then
+            python3 drivers/Ath12kWifi/tools/fetch-sources.py
+          fi
+          if [ -f drivers/QcomIris/tools/fetch-sources.py ]; then
+            python3 drivers/QcomIris/tools/fetch-sources.py
+          fi
+          "$CORE" ipsw fetch -D .
+          "$CORE" defconfig bootstrap_defconfig -D .
+          "$CORE" build kernel --skip-prelink -D .
+          BS=$("$CORE" status --json -D . | python3 -c 'import json,sys; print(json.load(sys.stdin)["output"])')
+          echo "bootstrap output: $BS"
+          test -f "$BS/kernel/kernel.macho"
+          "$CORE" defconfig uke-macos_defconfig -D .
+          "$CORE" tree -D .
+          OUT=$("$CORE" status --json -D . | python3 -c 'import json,sys; print(json.load(sys.stdin)["output"])')
+          echo "target output: $OUT"
+          for dir in "$OUT/tree/build/xnu-prelink" "$OUT/tree/build/native-prelink"; do
+            mkdir -p "$dir"
+            for name in native-owner-mobile-graphics-candidate native-owner-ufs-cpu-desktop-v9-hid-init-candidate; do
+              cp "$BS/kernel/kernel.macho" "$dir/$name.macho"
+              cp "$BS/kernel/kernel.json" "$dir/$name.json"
+            done
+          done
+          mkdir -p "$OUT/tree/build/xnu/checkpoints/native-4k-user-abi"
+          cp "$BS/kernel/kernel.macho" "$OUT/tree/build/xnu/checkpoints/native-4k-user-abi/kernel.macho"
+          ls -l "$OUT/tree/build/xnu-prelink" "$OUT/tree/build/xnu/checkpoints/native-4k-user-abi"
+
       - name: package
         working-directory: device
         env:
