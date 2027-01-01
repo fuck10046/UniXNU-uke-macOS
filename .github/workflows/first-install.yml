@@ -219,26 +219,45 @@ jobs:
       # key and its ABL ignores boot's ramdisk, so:
       #   - use uefi-uke's stock DTB for bootimg;
       #   - keep boot.img's ramdisk empty; payload.img goes into vendor_boot.
+      # The board's [payload.runtime] is parked at enabled=false even though the
+      # current defconfig has CONFIG_XNU_OWNER_DATA_MOUNT=y. For this first
+      # install enable it with the 192 GiB seed so payload.img gets the owner
+      # trust cache; leave the optional GPU addon for the Updater to install
+      # after the system boots.
       - name: Configure DTB and empty boot ramdisk
         working-directory: device
         run: |
           python3 - <<'PY'
           import os
+          import re
           from pathlib import Path
           p = Path('board.toml')
-          s = p.read_text()
+          s = p.read_text(encoding='utf-8')
           dtb = str(Path('../uefi-uke/Resources/DTBs/uke.dtb').resolve())
-          assert '[bootimg.image]' in s
-          s = s.replace('[bootimg.image]', f'[bootimg]\ndtb = "{dtb}"\n\n[bootimg.image]', 1)
-          p.write_text(s)
+          boot = re.search(r'(?m)^\[bootimg\.image\]\s*$', s)
+          assert boot, 'missing [bootimg.image] table'
+          s = s[:boot.start()] + f'[bootimg]\ndtb = "{dtb}"\n\n' + s[boot.start():]
+          runtime = re.search(r'(?m)^\[payload\.runtime\]\s*$', s)
+          assert runtime, 'missing [payload.runtime] table'
+          i = runtime.start()
+          nxt = re.search(r'(?m)^\[', s[runtime.end():])
+          j = runtime.end() + nxt.start() if nxt else len(s)
+          section = s[i:j]
+          section, count = re.subn(r'(?m)^enabled = false[ \t]*$', 'enabled = true', section, count=1)
+          assert count == 1, 'payload.runtime is no longer disabled'
+          section, count = re.subn(r'(?m)^# gpu_addon = false[ \t]*$', 'gpu_addon = false', section, count=1)
+          assert count == 1, 'payload.runtime gpu_addon line changed'
+          s = s[:i] + section + s[j:]
+          p.write_text(s, encoding='utf-8')
           q = Path('../UniXNU/scripts/unixnu/cli.py')
-          c = q.read_text()
+          c = q.read_text(encoding='utf-8')
           old = '    args.fd = args.ramdisk = args.output = None\n'
           new = '    args.fd = args.output = None\n    args.ramdisk = "none"\n'
           assert old in c, 'cli.py pack step changed; refusing to guess'
-          q.write_text(c.replace(old, new, 1))
+          q.write_text(c.replace(old, new, 1), encoding='utf-8')
           print('boot DTB:', dtb)
           print('pack ramdisk: empty (payload travels in vendor_boot)')
+          print('payload.runtime: enabled=true, gpu_addon=false (owner trust cache only)')
           PY
 
       - name: package
