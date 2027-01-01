@@ -70,6 +70,8 @@ jobs:
         working-directory: UniXNU
         run: |
           set -euo pipefail
+          # ipsw fetch needs the resolved board/SoC cache that `unixnu fetch` writes.
+          ./unixnu fetch -D ../device
           ./unixnu ipsw fetch OS -D ../device | tee /tmp/os-member.txt
 
       - name: Build the Data seed (192 GiB, unixnu/unixnu, skip setup + auto-login)
