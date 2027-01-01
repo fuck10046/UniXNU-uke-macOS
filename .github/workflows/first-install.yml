@@ -426,6 +426,26 @@ jobs:
           # does not create the directory first.
           OUT=$(../UniXNU/unixnu status --json -D . | python3 -c 'import json,sys; print(json.load(sys.stdin)["output"])')
           mkdir -p "$OUT/tree/build/uke"
+          export OUT
+          python3 - "$OUT" <<'PY'
+          import sys
+          from pathlib import Path
+          old = "        if not values or node == 'ramoops_region':\n            continue\n"
+          new = old + "        # uke is Wi-Fi-only: uefi-uke deliberately reclaims the disabled modem's 204 MiB body\n        # as conventional memory (mpss_region_reclaim@8bc00000) while reserving its guard.\n        # The stock DTB still describes mpss_region@8bc00000 as no-map, so skip that expected\n        # exception here; the other reservations and the reclaim guard are still checked.\n        if node == 'mpss_region@8bc00000':\n            continue\n"
+          for name in ('scripts/check-uke.py', str(Path(sys.argv[1]) / 'tree/scripts/check-uke.py')):
+              p = Path(name)
+              if not p.is_file():
+                  print('check-uke.py not present:', p)
+                  continue
+              s = p.read_text(encoding='utf-8')
+              if old in s:
+                  p.write_text(s.replace(old, new, 1), encoding='utf-8')
+                  print('check-uke.py: allow reclaimed mpss region:', p)
+              elif "if node == 'mpss_region@8bc00000':" in s:
+                  print('check-uke.py: mpss reclaim already allowed:', p)
+              else:
+                  raise SystemExit(f'check-uke.py reservation loop changed: {p}')
+          PY
           scripts/package.sh --os "$OS_PROFILE" --uefi ../uefi-uke --data-ramdisk "$GITHUB_WORKSPACE/data-seed/data.dbr"
 
       # Always upload what was produced, even when pack/verify failed, so the
