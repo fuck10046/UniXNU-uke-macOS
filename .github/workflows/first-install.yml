@@ -182,6 +182,32 @@ jobs:
           key: uke-xiaomi-firmware-device-v4-cn
           restore-keys: uke-xiaomi-firmware-device-
 
+      # The EDK II firmware build references the stock Qualcomm DXE drivers
+      # (e.g. QcomPkg/Drivers/ButtonsDxe/ButtonsDxe.inf). build-uefi.yml gets
+      # them from the stock uefi partition and caches them under this key;
+      # the package workflow forgot to do the same, so firmware compilation
+      # failed with "File/directory not found in workspace".
+      - name: Restore uke UEFI DXE binaries
+        id: uefi-bins-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: uefi-uke/Binaries/uke
+          key: uke-uefi-binaries-v1-cn
+
+      - name: Extract uke UEFI DXE binaries (cache miss)
+        if: steps.uefi-bins-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          python3 device/scripts/extract-uefi-binaries.py --rom cn --out uefi-uke/Binaries/uke
+          test -f uefi-uke/Binaries/uke/QcomPkg/Drivers/ButtonsDxe/ButtonsDxe.inf
+
+      - name: Save uke UEFI DXE binaries cache
+        if: steps.uefi-bins-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: uefi-uke/Binaries/uke
+          key: uke-uefi-binaries-v1-cn
+
       # The archive recipes look in the core checkout's .cache/firmware for
       # the A732 GPU firmware, while our firmware cache lives under device/.
       - name: Expose A732 GPU firmware to core checkout path
