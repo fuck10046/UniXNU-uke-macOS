@@ -78,6 +78,41 @@ jobs:
           submodules: recursive
           path: uefi-uke
 
+      # 0xA700DFAC is the bootloader's stale XBL EFI_KERNEL_PROTOCOL path.
+      # The uke board fix (documented in BRINGUP-MACOS27-UKE-20261219 §1.1,
+      # upstream PR uefi-uke#7) is not in the uke branch yet: override the
+      # Qualcomm PlatformPeiLib with the null library, disable vendor buttons
+      # (the open-source UkeButtonsDxe remains), and stop pulling the vendor
+      # SecParti.cfg raw file when UKE_VENDOR_HW is off.
+      - name: Apply uke early-boot PlatformPei fix
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          dsc = Path('uefi-uke/Platforms/Xiaomi/ukePkg/uke.dsc')
+          s = dsc.read_text()
+          lib = "  PlatformPeiLib|Silicon/Silicium/SiliciumNullPkg/Library/PlatformPeiLibNull/PlatformPeiLibNull.inf\n"
+          if lib not in s:
+              anchor = "[LibraryClasses]\n"
+              assert anchor in s, "missing [LibraryClasses]"
+              s = s.replace(anchor, anchor + lib, 1)
+          old_buttons = "UKE_VENDOR_BUTTONS             = 1"
+          if old_buttons in s:
+              s = s.replace(old_buttons, "UKE_VENDOR_BUTTONS             = 0", 1)
+          dsc.write_text(s)
+          raw = Path('uefi-uke/Platforms/Xiaomi/ukePkg/Include/RAW.inc')
+          r = raw.read_text()
+          old_block = '  FILE FREEFORM = A1E235DE-E825-4591-9623-C43175811826 {\n    SECTION UI = "SecParti.cfg"\n    SECTION RAW = Binaries/uke/RawFiles/SecParti.cfg\n  }\n'
+          new_block = '!if $(UKE_VENDOR_HW) == 1\n' + old_block + '!endif\n'
+          if 'A1E235DE-E825-4591-9623-C43175811826' in r and 'SecParti.cfg' in r and '!if $(UKE_VENDOR_HW) == 1' not in r:
+              assert old_block in r, "RAW.inc block changed"
+              r = r.replace(old_block, new_block, 1)
+              raw.write_text(r)
+          print("PlatformPeiLib override:", lib.strip())
+          print("UKE_VENDOR_BUTTONS=0")
+          print("RAW.inc SecParti gated behind UKE_VENDOR_HW")
+          PY
+
       - name: Restore cached uke UEFI DXE binaries
         id: uefi-bins-cache
         uses: actions/cache/restore@v4
